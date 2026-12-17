@@ -1,0 +1,819 @@
+name: Build Chess Helper APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write project files
+        run: |
+          cat > "settings.gradle.kts" <<'PROJEOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ChessHelper"
+          include(":app")
+          PROJEOF
+          cat > "build.gradle.kts" <<'PROJEOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          PROJEOF
+          cat > "gradle.properties" <<'PROJEOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=false
+          PROJEOF
+          mkdir -p "app"
+          cat > "app/build.gradle.kts" <<'PROJEOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.chessoverlay.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.chessoverlay.app"
+                  minSdk = 30
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          PROJEOF
+          mkdir -p "app/src/main"
+          cat > "app/src/main/AndroidManifest.xml" <<'PROJEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application
+                  android:allowBackup="false"
+                  android:label="Chess Helper"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          PROJEOF
+          mkdir -p "app/src/main/java/com/chessoverlay/app"
+          cat > "app/src/main/java/com/chessoverlay/app/MainActivity.kt" <<'PROJEOF'
+          package com.chessoverlay.app
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+              private val reqCapture = 42
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val pad = (20 * resources.displayMetrics.density).toInt()
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(pad, pad, pad, pad)
+
+                  val info = TextView(this)
+                  info.textSize = 15f
+                  info.text = "Chess Helper (sirf practice / bots / apni games ke liye)\n\n" +
+                      "1. Pehle overlay permission dein.\n" +
+                      "2. Phir Start dabayein aur screen capture allow karein.\n" +
+                      "3. Chess app kholein. Floating panel dikhega.\n" +
+                      "4. Naye game ki START position par Setup dabayein aur board ke ek corner se doosre corner tak drag karein.\n" +
+                      "5. Apni baari par Best move dabayein, arrow aa jayega.\n\n" +
+                      "Note: panel ka White/Black button wohi rakhein jo aapka board neeche se dikhata hai."
+                  root.addView(info)
+
+                  root.addView(makeBtn("1. Overlay permission") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  })
+                  root.addView(makeBtn("2. Start") {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                      if (!Settings.canDrawOverlays(this)) {
+                          Toast.makeText(this, "Pehle overlay permission dein", Toast.LENGTH_LONG).show()
+                      } else {
+                          val mpm = getSystemService(MediaProjectionManager::class.java)
+                          startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+                      }
+                  })
+                  root.addView(makeBtn("Band karein") {
+                      stopService(Intent(this, OverlayService::class.java))
+                  })
+
+                  val sv = ScrollView(this)
+                  sv.addView(root)
+                  setContentView(sv)
+              }
+
+              private fun makeBtn(label: String, action: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = label
+                  b.isAllCaps = false
+                  b.setOnClickListener { action() }
+                  return b
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, OverlayService::class.java)
+                      i.putExtra("code", resultCode)
+                      i.putExtra("data", data)
+                      startForegroundService(i)
+                      Toast.makeText(this, "Chalu ho gaya. Ab chess app kholein.", Toast.LENGTH_LONG).show()
+                      moveTaskToBack(true)
+                  }
+              }
+          }
+          PROJEOF
+          mkdir -p "app/src/main/java/com/chessoverlay/app"
+          cat > "app/src/main/java/com/chessoverlay/app/OverlayService.kt" <<'PROJEOF'
+          package com.chessoverlay.app
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.PixelFormat
+          import android.graphics.Rect
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.Image
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.net.URLEncoder
+          import kotlin.math.abs
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.sqrt
+
+          internal class Feat(val v: FloatArray, val ink: Float) {
+              val score: Float = v.sum()
+          }
+
+          class OverlayService : Service() {
+              private lateinit var wm: WindowManager
+              private val ui = Handler(Looper.getMainLooper())
+              private var projection: MediaProjection? = null
+              private var reader: ImageReader? = null
+              private var vdisplay: VirtualDisplay? = null
+              private var latest: Image? = null
+              private val lock = Any()
+              private var sw = 0
+              private var sh = 0
+
+              private lateinit var panel: LinearLayout
+              private lateinit var panelParams: WindowManager.LayoutParams
+              private lateinit var status: TextView
+              private lateinit var sideBtn: Button
+              private var arrowView: ArrowView? = null
+              private var selectView: SelectView? = null
+              private lateinit var prefs: SharedPreferences
+
+              private var whiteBottom = true
+              private var boardRect: Rect? = null
+              private val templates = arrayOfNulls<FloatArray>(12)
+              private var occThr = 0f
+              private var inkThr = 0f
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              @Suppress("DEPRECATION")
+              private fun readData(i: Intent): Intent? {
+                  return if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra("data", Intent::class.java)
+                  else i.getParcelableExtra<Intent>("data")
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent == null || projection != null) return START_NOT_STICKY
+                  val ch = NotificationChannel("chess", "Chess Helper", NotificationManager.IMPORTANCE_LOW)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+                  val n = Notification.Builder(this, "chess")
+                      .setContentTitle("Chess Helper chal raha hai")
+                      .setSmallIcon(android.R.drawable.ic_menu_view)
+                      .build()
+                  startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+
+                  val code = intent.getIntExtra("code", 0)
+                  val data = readData(intent)
+                  if (data == null) { stopSelf(); return START_NOT_STICKY }
+
+                  wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  prefs = getSharedPreferences("chess", MODE_PRIVATE)
+                  val b = wm.currentWindowMetrics.bounds
+                  sw = b.width()
+                  sh = b.height()
+
+                  val mpm = getSystemService(MediaProjectionManager::class.java)
+                  val proj = mpm.getMediaProjection(code, data)
+                  projection = proj
+                  proj.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() { ui.post { stopSelf() } }
+                  }, ui)
+
+                  val rd = ImageReader.newInstance(sw, sh, PixelFormat.RGBA_8888, 2)
+                  reader = rd
+                  rd.setOnImageAvailableListener({ r ->
+                      val img = try { r.acquireLatestImage() } catch (e: Exception) { null }
+                      if (img != null) {
+                          synchronized(lock) {
+                              latest?.close()
+                              latest = img
+                          }
+                      }
+                  }, ui)
+                  vdisplay = proj.createVirtualDisplay(
+                      "chess", sw, sh, resources.displayMetrics.densityDpi,
+                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, rd.surface, null, null
+                  )
+
+                  loadPrefs()
+                  buildPanel()
+                  return START_NOT_STICKY
+              }
+
+              // ---------- UI ----------
+              private fun overlayParams(touchable: Boolean): WindowManager.LayoutParams {
+                  var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                  if (!touchable) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      f, PixelFormat.TRANSLUCENT
+                  )
+                  lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  return lp
+              }
+
+              private fun mkBtn(label: String, action: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = label
+                  b.textSize = 12f
+                  b.isAllCaps = false
+                  b.minHeight = 0
+                  b.minimumHeight = 0
+                  b.setPadding(dp(8), dp(4), dp(8), dp(4))
+                  b.setOnClickListener { action() }
+                  return b
+              }
+
+              private fun buildPanel() {
+                  val av = ArrowView()
+                  arrowView = av
+                  wm.addView(av, overlayParams(false))
+
+                  panel = LinearLayout(this)
+                  panel.orientation = LinearLayout.VERTICAL
+                  panel.setBackgroundColor(0xCC202020.toInt())
+                  panel.setPadding(dp(6), dp(6), dp(6), dp(6))
+
+                  val header = TextView(this)
+                  header.text = "≡ Chess (drag)"
+                  header.setTextColor(0xFFFFFFFF.toInt())
+                  header.textSize = 12f
+                  panel.addView(header)
+
+                  panel.addView(mkBtn("🎯 Best move") { analyze() })
+                  panel.addView(mkBtn("⚙ Setup") { startSelect() })
+                  sideBtn = mkBtn("") { whiteBottom = !whiteBottom; updateSideBtn(); prefs.edit().putBoolean("wb", whiteBottom).apply() }
+                  updateSideBtn()
+                  panel.addView(sideBtn)
+                  panel.addView(mkBtn("Saaf") { arrowView?.show = false; arrowView?.invalidate() })
+                  panel.addView(mkBtn("✕ Band") { stopSelf() })
+
+                  status = TextView(this)
+                  status.setTextColor(0xFFFFFFFF.toInt())
+                  status.textSize = 11f
+                  status.maxWidth = dp(140)
+                  status.text = if (boardRect == null) "Pehle Setup karein" else "Tayyar"
+                  panel.addView(status)
+
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  lp.x = dp(8)
+                  lp.y = dp(120)
+                  panelParams = lp
+
+                  header.setOnTouchListener(object : View.OnTouchListener {
+                      var ox = 0
+                      var oy = 0
+                      var tx = 0f
+                      var ty = 0f
+                      override fun onTouch(v: View, e: MotionEvent): Boolean {
+                          when (e.action) {
+                              MotionEvent.ACTION_DOWN -> { ox = lp.x; oy = lp.y; tx = e.rawX; ty = e.rawY }
+                              MotionEvent.ACTION_MOVE -> {
+                                  lp.x = ox + (e.rawX - tx).toInt()
+                                  lp.y = oy + (e.rawY - ty).toInt()
+                                  wm.updateViewLayout(panel, lp)
+                              }
+                          }
+                          return true
+                      }
+                  })
+                  wm.addView(panel, lp)
+              }
+
+              private fun updateSideBtn() {
+                  sideBtn.text = if (whiteBottom) "Neeche: White" else "Neeche: Black"
+              }
+
+              private fun say(s: String) { ui.post { status.text = s } }
+
+              private fun setUiVisible(v: Boolean) {
+                  val vis = if (v) View.VISIBLE else View.INVISIBLE
+                  panel.visibility = vis
+                  arrowView?.visibility = vis
+              }
+
+              inner class ArrowView : View(this@OverlayService) {
+                  var fx = 0f
+                  var fy = 0f
+                  var tx = 0f
+                  var ty = 0f
+                  var sq = 100f
+                  var show = false
+                  private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+                  override fun onDraw(c: Canvas) {
+                      if (!show) return
+                      val dx = tx - fx
+                      val dy = ty - fy
+                      val len = sqrt(dx * dx + dy * dy)
+                      if (len < 1f) return
+                      val ux = dx / len
+                      val uy = dy / len
+                      val head = sq * 0.38f
+                      p.color = 0xDDE8590C.toInt()
+                      p.style = Paint.Style.STROKE
+                      p.strokeWidth = sq * 0.16f
+                      p.strokeCap = Paint.Cap.ROUND
+                      c.drawLine(fx, fy, tx - ux * head * 0.8f, ty - uy * head * 0.8f, p)
+                      p.style = Paint.Style.FILL
+                      val path = Path()
+                      path.moveTo(tx, ty)
+                      path.lineTo(tx - ux * head - uy * head * 0.5f, ty - uy * head + ux * head * 0.5f)
+                      path.lineTo(tx - ux * head + uy * head * 0.5f, ty - uy * head - ux * head * 0.5f)
+                      path.close()
+                      c.drawPath(path, p)
+                  }
+              }
+
+              inner class SelectView(val onDone: (Rect) -> Unit) : View(this@OverlayService) {
+                  var x0 = 0f
+                  var y0 = 0f
+                  var x1 = 0f
+                  var y1 = 0f
+                  var dragging = false
+                  private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+                  fun rect(): Rect {
+                      val side = max(abs(x1 - x0), abs(y1 - y0))
+                      val l = if (x1 >= x0) x0 else x0 - side
+                      val t = if (y1 >= y0) y0 else y0 - side
+                      return Rect(l.toInt(), t.toInt(), (l + side).toInt(), (t + side).toInt())
+                  }
+
+                  override fun onTouchEvent(e: MotionEvent): Boolean {
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; x1 = x0; y1 = y0; dragging = true }
+                          MotionEvent.ACTION_MOVE -> { x1 = e.rawX; y1 = e.rawY }
+                          MotionEvent.ACTION_UP -> { x1 = e.rawX; y1 = e.rawY; dragging = false; val r = rect(); ui.post { onDone(r) } }
+                      }
+                      invalidate()
+                      return true
+                  }
+
+                  override fun onDraw(c: Canvas) {
+                      c.drawColor(0x55000000)
+                      p.style = Paint.Style.FILL
+                      p.color = 0xFFFFFFFF.toInt()
+                      p.textSize = dp(15).toFloat()
+                      c.drawText("Start position: board ke upar-left corner se", dp(16).toFloat(), dp(90).toFloat(), p)
+                      c.drawText("neeche-right corner tak drag karein", dp(16).toFloat(), dp(112).toFloat(), p)
+                      if (dragging) {
+                          val r = rect()
+                          p.style = Paint.Style.STROKE
+                          p.strokeWidth = dp(2).toFloat()
+                          p.color = 0xFFFF3B30.toInt()
+                          c.drawRect(r, p)
+                          val s = r.width() / 8f
+                          p.strokeWidth = 1f
+                          for (i in 1..7) {
+                              c.drawLine(r.left + i * s, r.top.toFloat(), r.left + i * s, r.bottom.toFloat(), p)
+                              c.drawLine(r.left.toFloat(), r.top + i * s, r.right.toFloat(), r.top + i * s, p)
+                          }
+                      }
+                  }
+              }
+
+              // ---------- Setup ----------
+              private fun startSelect() {
+                  if (selectView != null) return
+                  val sv = SelectView { r -> onSelected(r) }
+                  selectView = sv
+                  wm.addView(sv, overlayParams(true))
+              }
+
+              private fun removeSelect() {
+                  selectView?.let { try { wm.removeView(it) } catch (e: Exception) { } }
+                  selectView = null
+              }
+
+              private fun onSelected(r: Rect) {
+                  removeSelect()
+                  if (r.width() < dp(100)) { say("Board bohot chhota select hua"); return }
+                  setUiVisible(false)
+                  ui.postDelayed({
+                      val bmp = grabBitmap()
+                      setUiVisible(true)
+                      if (bmp == null) {
+                          say("Screenshot nahi mila, dobara try karein")
+                      } else {
+                          say("Setup ho raha hai...")
+                          Thread { calibrate(bmp, r) }.start()
+                      }
+                  }, 500)
+              }
+
+              private fun grabBitmap(): Bitmap? {
+                  val img = synchronized(lock) { latest } ?: return null
+                  return try {
+                      val p = img.planes[0]
+                      val buf = p.buffer
+                      buf.rewind()
+                      val rowPad = p.rowStride - p.pixelStride * sw
+                      val bmp = Bitmap.createBitmap(sw + rowPad / p.pixelStride, sh, Bitmap.Config.ARGB_8888)
+                      bmp.copyPixelsFromBuffer(buf)
+                      Bitmap.createBitmap(bmp, 0, 0, sw, sh)
+                  } catch (e: Exception) { null }
+              }
+
+              // ---------- Vision ----------
+              private fun grayBoard(bmp: Bitmap, r: Rect): FloatArray {
+                  val l = r.left.coerceIn(0, bmp.width - 1)
+                  val t = r.top.coerceIn(0, bmp.height - 1)
+                  val side = min(min(r.width(), bmp.width - l), min(r.height(), bmp.height - t)).coerceAtLeast(8)
+                  val crop = Bitmap.createBitmap(bmp, l, t, side, side)
+                  val sc = Bitmap.createScaledBitmap(crop, 256, 256, true)
+                  val px = IntArray(256 * 256)
+                  sc.getPixels(px, 0, 256, 0, 0, 256, 256)
+                  return FloatArray(256 * 256) {
+                      val p = px[it]
+                      0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)
+                  }
+              }
+
+              private fun featOf(g: FloatArray, row: Int, col: Int): Feat {
+                  val x0 = col * 32
+                  val y0 = row * 32
+                  val ring = ArrayList<Float>()
+                  for (y in 0 until 32) for (x in 0 until 32) {
+                      if (x < 3 || y < 3 || x > 28 || y > 28) ring.add(g[(y0 + y) * 256 + x0 + x])
+                  }
+                  ring.sort()
+                  val bgG = ring[ring.size / 2]
+                  val pooled = FloatArray(144)
+                  var ink = 0
+                  for (y in 4..27) for (x in 4..27) {
+                      val i = (y0 + y) * 256 + x0 + x
+                      val gx = g[i + 1] - g[i - 1]
+                      val gy = g[i + 256] - g[i - 256]
+                      if (abs(gx) + abs(gy) >= 50f) pooled[((y - 4) / 2) * 12 + (x - 4) / 2] += 0.25f
+                      if (g[i] < 0.45f * bgG) ink++
+                  }
+                  val v = FloatArray(144)
+                  for (i in 0 until 12) for (j in 0 until 12) {
+                      var s = 0f
+                      var n = 0
+                      for (a in -1..1) for (b in -1..1) {
+                          val ii = i + a
+                          val jj = j + b
+                          if (ii in 0..11 && jj in 0..11) { s += pooled[ii * 12 + jj]; n++ }
+                      }
+                      v[i * 12 + j] = s / n
+                  }
+                  return Feat(v, ink / 576f)
+              }
+
+              private fun startIdx(file: Int, rank: Int): Int {
+                  val order = "rnbqkbnr"
+                  val types = "pnbrqk"
+                  return when (rank) {
+                      2 -> 0
+                      7 -> 6
+                      1 -> types.indexOf(order[file])
+                      8 -> 6 + types.indexOf(order[file])
+                      else -> -1
+                  }
+              }
+
+              private fun calibrate(bmp: Bitmap, r: Rect) {
+                  val g = grayBoard(bmp, r)
+                  val sum = Array(12) { FloatArray(144) }
+                  val cnt = IntArray(12)
+                  val inkSum = FloatArray(2)
+                  val inkN = IntArray(2)
+                  var minOcc = 1e9f
+                  var maxEmp = 0f
+                  for (row in 0..7) for (col in 0..7) {
+                      val file = if (whiteBottom) col else 7 - col
+                      val rank = if (whiteBottom) 8 - row else row + 1
+                      val f = featOf(g, row, col)
+                      val idx = startIdx(file, rank)
+                      if (idx >= 0) {
+                          for (q in 0 until 144) sum[idx][q] += f.v[q]
+                          cnt[idx]++
+                          inkSum[idx / 6] += f.ink
+                          inkN[idx / 6]++
+                          minOcc = min(minOcc, f.score)
+                      } else if (rank in 3..6) {
+                          maxEmp = max(maxEmp, f.score)
+                      }
+                  }
+                  if (minOcc < 2f || minOcc < maxEmp * 1.3f) {
+                      say("Setup fail: board ka area ya White/Black button galat hai")
+                      return
+                  }
+                  val wMean = inkSum[0] / inkN[0]
+                  val bMean = inkSum[1] / inkN[1]
+                  if (bMean < wMean + 0.02f) {
+                      say("Setup fail: white aur black pieces alag nahi pehchane")
+                      return
+                  }
+                  for (k in 0 until 12) {
+                      val t = FloatArray(144)
+                      for (q in 0 until 144) t[q] = sum[k][q] / cnt[k]
+                      templates[k] = t
+                  }
+                  occThr = (minOcc + maxEmp) / 2f
+                  inkThr = (wMean + bMean) / 2f
+                  boardRect = r
+                  savePrefs()
+                  say("Setup ho gaya ✅")
+              }
+
+              private fun savePrefs() {
+                  val r = boardRect ?: return
+                  val sb = StringBuilder()
+                  sb.append(occThr).append('|').append(inkThr).append('|')
+                  sb.append(r.left).append(',').append(r.top).append(',').append(r.right).append(',').append(r.bottom).append('|')
+                  sb.append(templates.joinToString(";") { t -> t!!.joinToString(",") })
+                  prefs.edit().putString("cal", sb.toString()).putBoolean("wb", whiteBottom).apply()
+              }
+
+              private fun loadPrefs() {
+                  whiteBottom = prefs.getBoolean("wb", true)
+                  val s = prefs.getString("cal", null) ?: return
+                  try {
+                      val parts = s.split("|")
+                      occThr = parts[0].toFloat()
+                      inkThr = parts[1].toFloat()
+                      val rr = parts[2].split(",").map { it.toInt() }
+                      val tl = parts[3].split(";")
+                      for (k in 0 until 12) templates[k] = tl[k].split(",").map { it.toFloat() }.toFloatArray()
+                      boardRect = Rect(rr[0], rr[1], rr[2], rr[3])
+                  } catch (e: Exception) {
+                      boardRect = null
+                  }
+              }
+
+              // ---------- Analyze ----------
+              private fun analyze() {
+                  val r = boardRect
+                  if (r == null || templates.any { it == null }) { say("Pehle Setup karein"); return }
+                  setUiVisible(false)
+                  ui.postDelayed({
+                      val bmp = grabBitmap()
+                      setUiVisible(true)
+                      arrowView?.show = false
+                      arrowView?.invalidate()
+                      if (bmp == null) {
+                          say("Screenshot nahi mila")
+                      } else {
+                          say("Soch raha hoon...")
+                          Thread { detectAndAsk(bmp, r) }.start()
+                      }
+                  }, 450)
+              }
+
+              private fun detectAndAsk(bmp: Bitmap, r: Rect) {
+                  val g = grayBoard(bmp, r)
+                  val board = Array(8) { CharArray(8) { ' ' } }
+                  var wk = 0
+                  var bk = 0
+                  for (row in 0..7) for (col in 0..7) {
+                      val f = featOf(g, row, col)
+                      if (f.score < occThr) continue
+                      val color = if (f.ink >= inkThr) 1 else 0
+                      var best = 0
+                      var bd = Float.MAX_VALUE
+                      for (t in 0 until 6) {
+                          val tp = templates[color * 6 + t]!!
+                          var d = 0f
+                          for (q in 0 until 144) d += abs(tp[q] - f.v[q])
+                          if (d < bd) { bd = d; best = t }
+                      }
+                      val ch = "pnbrqk"[best]
+                      val file = if (whiteBottom) col else 7 - col
+                      val rank = if (whiteBottom) 8 - row else row + 1
+                      board[rank - 1][file] = if (color == 0) ch.uppercaseChar() else ch
+                      if (ch == 'k') { if (color == 0) wk++ else bk++ }
+                  }
+                  if (wk != 1 || bk != 1) {
+                      say("Board sahi detect nahi hua (king $wk/$bk). Setup dobara karein.")
+                      return
+                  }
+                  val fen = makeFen(board)
+                  val mv = askEngine(fen)
+                  if (mv == null || mv.length < 4) {
+                      say("Engine se jawab nahi mila (internet?)")
+                      return
+                  }
+                  val from = mv.substring(0, 2)
+                  val to = mv.substring(2, 4)
+                  ui.post {
+                      val av = arrowView ?: return@post
+                      val s = r.width() / 8f
+                      val a = center(r, from, s)
+                      val b = center(r, to, s)
+                      av.fx = a.first
+                      av.fy = a.second
+                      av.tx = b.first
+                      av.ty = b.second
+                      av.sq = s
+                      av.show = true
+                      av.invalidate()
+                      status.text = "Best: $from -> $to"
+                  }
+              }
+
+              private fun center(r: Rect, sq: String, s: Float): Pair<Float, Float> {
+                  val file = sq[0] - 'a'
+                  val rank = sq[1] - '0'
+                  val col = if (whiteBottom) file else 7 - file
+                  val row = if (whiteBottom) 8 - rank else rank - 1
+                  return Pair(r.left + (col + 0.5f) * s, r.top + (row + 0.5f) * s)
+              }
+
+              private fun makeFen(b: Array<CharArray>): String {
+                  val sb = StringBuilder()
+                  for (rank in 8 downTo 1) {
+                      var empty = 0
+                      for (file in 0..7) {
+                          val c = b[rank - 1][file]
+                          if (c == ' ') empty++ else {
+                              if (empty > 0) { sb.append(empty); empty = 0 }
+                              sb.append(c)
+                          }
+                      }
+                      if (empty > 0) sb.append(empty)
+                      if (rank > 1) sb.append('/')
+                  }
+                  var cs = ""
+                  if (b[0][4] == 'K') {
+                      if (b[0][7] == 'R') cs += "K"
+                      if (b[0][0] == 'R') cs += "Q"
+                  }
+                  if (b[7][4] == 'k') {
+                      if (b[7][7] == 'r') cs += "k"
+                      if (b[7][0] == 'r') cs += "q"
+                  }
+                  if (cs.isEmpty()) cs = "-"
+                  val side = if (whiteBottom) "w" else "b"
+                  return "$sb $side $cs - 0 1"
+              }
+
+              private fun askEngine(fen: String): String? {
+                  try {
+                      val c = URL("https://chess-api.com/v1").openConnection() as HttpURLConnection
+                      c.requestMethod = "POST"
+                      c.setRequestProperty("Content-Type", "application/json")
+                      c.doOutput = true
+                      c.connectTimeout = 8000
+                      c.readTimeout = 20000
+                      val body = JSONObject().put("fen", fen).put("depth", 14).put("variants", 1).toString()
+                      c.outputStream.use { it.write(body.toByteArray()) }
+                      val txt = c.inputStream.bufferedReader().readText()
+                      val j = JSONObject(txt)
+                      val from = j.optString("from", "")
+                      val to = j.optString("to", "")
+                      if (from.length == 2 && to.length == 2) return from + to
+                      val lan = j.optString("lan", "")
+                      if (lan.length >= 4) return lan
+                      val mv = j.optString("move", "")
+                      if (mv.length >= 4) return mv
+                  } catch (e: Exception) { }
+                  try {
+                      val u = "https://lichess.org/api/cloud-eval?multiPv=1&fen=" + URLEncoder.encode(fen, "UTF-8")
+                      val c = URL(u).openConnection() as HttpURLConnection
+                      c.connectTimeout = 8000
+                      c.readTimeout = 15000
+                      val txt = c.inputStream.bufferedReader().readText()
+                      val moves = JSONObject(txt).getJSONArray("pvs").getJSONObject(0).getString("moves")
+                      return moves.split(" ")[0]
+                  } catch (e: Exception) { }
+                  return null
+              }
+
+              override fun onDestroy() {
+                  try { removeSelect() } catch (e: Exception) { }
+                  try { wm.removeView(panel) } catch (e: Exception) { }
+                  try { arrowView?.let { wm.removeView(it) } } catch (e: Exception) { }
+                  synchronized(lock) { latest?.close(); latest = null }
+                  vdisplay?.release()
+                  reader?.close()
+                  projection?.stop()
+                  super.onDestroy()
+              }
+          }
+          PROJEOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessHelper-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Create release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --repo "${{ github.repository }}" --title "Chess Helper build ${{ github.run_number }}" --notes "Debug APK"
